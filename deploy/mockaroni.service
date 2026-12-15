@@ -1,0 +1,27 @@
+# Mockaroni: fake services you control from a web page (control page on port 9100, deployments on
+# 127.0.0.1:9101 and up). Test machines only: the control page has no sign-in.
+#
+# Install (see README.md):
+#   sudo useradd --system --no-create-home --shell /usr/sbin/nologin mockaroni
+#   sudo install -d -o mockaroni -g mockaroni /opt/mockaroni && sudo cp -r mockaroni.py assets /opt/mockaroni/
+#   sudo cp deploy/mockaroni.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now mockaroni
+[Unit]
+Description=Mockaroni (fake deployments on 127.0.0.1:9101 and up, control page on :9100)
+After=network-online.target
+
+[Service]
+Type=simple
+User=mockaroni
+Group=mockaroni
+WorkingDirectory=/opt/mockaroni
+ExecStart=/usr/bin/python3 -u /opt/mockaroni/mockaroni.py serve --control-host 0.0.0.0 --data-dir /opt/mockaroni/data
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/mockaroni/data
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

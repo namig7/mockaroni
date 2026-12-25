@@ -227,6 +227,7 @@ class MockaroniTest(unittest.TestCase):
         own = json.loads(urlopen(root + '/version', timeout=5).read())
         self.assertEqual(own['version'], m.VERSION)
         with patch.patch.object(m, 'BUILD', {'version': '1.2.0', 'commit': 'a' * 40}):
+            self.assertIn(f'<span class="num">{"a" * 8}</span>', m.page('/', 'Mockaroni', ''))     # and the header names it
             self.assertEqual(json.loads(urlopen(root + '/version', timeout=5).read())['commit'], 'a' * 40)
         for path in ('/assets/../mockaroni.py', '/assets/x.py', '/assets/.hidden.png', '/nope'):
             with self.subTest(path=path), self.assertRaises(HTTPError) as caught:

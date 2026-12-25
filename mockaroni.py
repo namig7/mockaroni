@@ -38,6 +38,7 @@ Modes a deployment can be in:
     down        nothing listens on the port: connection refused
 """
 from datetime import datetime, timedelta, timezone
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -651,8 +652,11 @@ NAV = (('/', 'Control'), ('/docs', 'Documentation'), ('/about', 'About'))
 def page(path, title, main, script=''):
     """A whole page: shared head, header with the logo and the tabs, the content, the footer."""
     tabs = ''.join(f'<a href="{href}"' + (' aria-current="page"' if href == path else '') + f'>{label}</a>' for href, label in NAV)
+    commit = escape(str(BUILD.get('commit') or '')[:8])
     return (PAGE_SHELL.replace('__TITLE__', title).replace('__TABS__', tabs).replace('__MAIN__', main)
-            .replace('__SCRIPT__', f'<script>\n{script}\n</script>' if script else '').replace('__VERSION__', VERSION))
+            .replace('__SCRIPT__', f'<script>\n{script}\n</script>' if script else '')
+            .replace('__COMMIT__', f'<span class="commit"> · <span class="num">{commit}</span></span>' if commit else '')
+            .replace('__VERSION__', escape(VERSION)))
 
 
 def about_page(mock):
@@ -686,6 +690,8 @@ PAGE_SHELL = r'''<!doctype html>
   .brand img { width: 36px; height: 36px; }
   .brand b { font-size: 18px; letter-spacing: -.01em; }
   .brand small { display: block; font-size: 12px; font-weight: 400; color: var(--ink-muted); }
+  .release.running { color: var(--ink-body); text-decoration: none; white-space: nowrap; } .release.running i { background: var(--brand); }
+  .release.running:hover { border-color: var(--line-control); color: var(--ink); }
   nav.tabs { margin-left: auto; display: flex; gap: 4px; }
   nav.tabs a { padding: 7px 12px; border-radius: 8px; color: var(--ink-muted); font-weight: 500; text-decoration: none; }
   nav.tabs a:hover { color: var(--ink); background: var(--surface-muted); }
@@ -719,6 +725,7 @@ PAGE_SHELL = r'''<!doctype html>
   .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 8px 0 0; }
   .facts dt { color: var(--ink-muted); } .facts dd { margin: 0; color: var(--ink); }
   @media (max-width: 760px) { .doc, .about { grid-template-columns: 1fr; } .doc-toc { position: static; } .topbar-in, .foot-in { padding-left: 16px; padding-right: 16px; } .brand small { display: none; } }
+  @media (max-width: 620px) { .topbar-in { flex-wrap: wrap; } .release .commit { display: none; } nav.tabs { margin-left: 0; width: 100%; } }
   main, #apps { max-width: 1180px; margin: 0 auto; display: grid; gap: 16px; }
   main { width: 100%; padding: 24px 28px 48px; }
   #apps { width: 100%; }
@@ -789,6 +796,7 @@ PAGE_SHELL = r'''<!doctype html>
 <header class="topbar">
   <div class="topbar-in">
     <a class="brand" href="/"><img src="/assets/icon-64.png" alt=""><span><b>Mockaroni</b><small>Fake services you control</small></span></a>
+    <a class="release running" href="/version" title="The version of Mockaroni that is running, as /version reports it"><i></i><span>Version <span class="num">__VERSION__</span>__COMMIT__</span></a>
     <nav class="tabs" aria-label="Pages">__TABS__</nav>
   </div>
 </header>

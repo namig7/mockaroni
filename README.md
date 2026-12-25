@@ -122,6 +122,28 @@ They start fake deployments on free local ports and remove them afterwards. GitH
 
 [`deploy/mockaroni.service`](deploy/mockaroni.service) runs Mockaroni under its own system user, `mockaroni`, with only `/opt/mockaroni/data` writable. The install steps are in that file.
 
+## Mockaroni as a monitored service
+
+The control port also answers for Mockaroni itself: `http://<this-machine>:9100/version` returns its own version and commit, `/health` returns `{"status": "ok"}`. Add that address as a deployment to monitor Mockaroni like any other service. The values come from `build.json` next to `mockaroni.py`, written when a release is installed.
+
+### Releasing it with Vermicelli
+
+[`deploy/release.py`](deploy/release.py) is the last step of Mockaroni's own CI/CD. It is optional, and nothing else in Mockaroni needs it. It suits a [Vermicelli](https://github.com/namig7/vermicelli) that only the local network can reach:
+
+1. You push to `main`, and GitHub Actions runs the tests.
+2. Every 5 minutes a timer on your machine looks for a new commit. If its checks passed, it asks Vermicelli for the next version and sends the commit and the notes.
+3. It installs that commit, writes `build.json` and restarts Mockaroni.
+4. It waits until Vermicelli has seen that version and that commit on `/version`. Otherwise the job fails.
+
+GitHub never connects to your machine, and code from pull requests never runs on it. With a self-hosted runner in a public repository it could.
+
+In Vermicelli, create an application for this repository with its first version, a deployment `http://127.0.0.1:9100` and an increment. Then follow the steps in [`deploy/mockaroni-release.service`](deploy/mockaroni-release.service).
+
+```bash
+sudo systemctl start mockaroni-release     # release now, without waiting for the timer
+journalctl -u mockaroni-release -n 30      # what it did
+```
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

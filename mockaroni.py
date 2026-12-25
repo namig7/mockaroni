@@ -486,6 +486,10 @@ def control_handler(mock):
                 return self.reply(200, DOCS_PAGE, 'text/html')
             if path == '/about':
                 return self.reply(200, about_page(mock), 'text/html')
+            if path == '/version':      # Mockaroni itself, as a deployment of its own
+                return self.reply(200, {'version': VERSION, **({'commit': BUILD['commit']} if BUILD.get('commit') else {})})
+            if path == '/health':
+                return self.reply(200, {'status': 'ok'})
             if path == '/api/state':
                 return self.reply(200, mock.state())
             if path == '/favicon.ico':
@@ -636,7 +640,9 @@ def main():
 
 # --- Pages -------------------------------------------------------------------------------------------
 
-VERSION = '1.1.0'
+# build.json, next to this file, is written by whatever installs a release: {"version", "commit"}.
+BUILD = read_json(Path(__file__).resolve().parent / 'build.json')
+VERSION = str(BUILD.get('version') or '1.1.0')
 ASSETS_DIR = Path(__file__).resolve().parent / 'assets'
 ASSET_TYPES = {'.png': 'image/png', '.svg': 'image/svg+xml'}
 NAV = (('/', 'Control'), ('/docs', 'Documentation'), ('/about', 'About'))
@@ -1014,7 +1020,7 @@ DOCS_MAIN = r'''  <div class="page-head"><h1>Documentation</h1><p>Everything Moc
     <nav class="doc-toc" aria-label="On this page">
       <a href="#start">Quick start</a><a href="#deployments">Fake deployments</a><a href="#modes">Modes</a>
       <a href="#releases">Releases</a><a href="#hooks">Release hooks</a><a href="#apps">Adding applications</a>
-      <a href="#shell">From the shell</a><a href="#options">Options</a><a href="#data">Data</a><a href="#service">Running as a service</a>
+      <a href="#shell">From the shell</a><a href="#options">Options</a><a href="#data">Data</a><a href="#service">Running as a service</a><a href="#itself">Mockaroni itself</a>
     </nav>
     <article class="doc-body">
       <h2 id="start">Quick start</h2>
@@ -1105,6 +1111,10 @@ sudo install -d -o mockaroni -g mockaroni /opt/mockaroni
 sudo cp -r mockaroni.py assets /opt/mockaroni/
 sudo cp deploy/mockaroni.service /etc/systemd/system/
 sudo systemctl daemon-reload &amp;&amp; sudo systemctl enable --now mockaroni</pre>
+
+      <h2 id="itself">Mockaroni itself</h2>
+      <p>The control port answers for Mockaroni itself, so it can be monitored like any other service: <code>/version</code> returns its own version and, for an installed release, the commit; <code>/health</code> returns <code>{"status": "ok"}</code>. Add <code>http://127.0.0.1:9100</code> to your tool as a deployment.</p>
+      <p>The version and commit come from <code>build.json</code> next to <code>mockaroni.py</code>, written by whatever installs it: <code>{"version": "1.2.0", "commit": "4f9c2d1…"}</code>. The README describes a release job that does this.</p>
     </article>
   </div>'''
 

@@ -1,0 +1,32 @@
+# Releases new commits of Mockaroni to this machine (see release.py). Optional; needs mockaroni.service.
+#
+# Install:
+#   sudo install -D -m 755 deploy/release.py /usr/local/lib/mockaroni-release/release.py
+#   sudo cp deploy/mockaroni-release.service deploy/mockaroni-release.timer /etc/systemd/system/
+#   sudo install -m 600 /dev/null /etc/mockaroni-release.env && sudo nano /etc/mockaroni-release.env
+#       VERMICELLI_URL=http://127.0.0.1
+#       VERMICELLI_APP_ID=7
+#       VERMICELLI_API_KEY=...
+#   sudo systemctl daemon-reload && sudo systemctl enable --now mockaroni-release.timer
+#
+# The script is a copy outside /opt/mockaroni, so a release never replaces it.
+[Unit]
+Description=Release new commits of Mockaroni
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=mockaroni
+Group=mockaroni
+EnvironmentFile=/etc/mockaroni-release.env
+Environment=HOME=/tmp
+ExecStart=/usr/bin/python3 -u /usr/local/lib/mockaroni-release/release.py install
+# "+": only this line runs as root. It restarts Mockaroni when something was installed.
+ExecStart=+/bin/sh -c 'if [ -e /opt/mockaroni/.release-restart ]; then systemctl restart mockaroni; fi'
+ExecStart=/usr/bin/python3 -u /usr/local/lib/mockaroni-release/release.py verify
+TimeoutStartSec=30min
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/mockaroni
+ProtectHome=true
+PrivateTmp=true

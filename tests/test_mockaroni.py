@@ -221,9 +221,13 @@ class MockaroniTest(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(lambda: (server.shutdown(), server.server_close()))
         root = f'http://127.0.0.1:{server.server_port}'
-        for path in ('/', '/docs', '/about', '/assets/logo.png', '/favicon.ico', '/api/state'):
+        for path in ('/', '/docs', '/about', '/assets/logo.png', '/favicon.ico', '/api/state', '/version', '/health'):
             with self.subTest(path=path):
                 self.assertEqual(urlopen(root + path, timeout=5).status, 200)
+        own = json.loads(urlopen(root + '/version', timeout=5).read())
+        self.assertEqual(own['version'], m.VERSION)
+        with patch.patch.object(m, 'BUILD', {'version': '1.2.0', 'commit': 'a' * 40}):
+            self.assertEqual(json.loads(urlopen(root + '/version', timeout=5).read())['commit'], 'a' * 40)
         for path in ('/assets/../mockaroni.py', '/assets/x.py', '/assets/.hidden.png', '/nope'):
             with self.subTest(path=path), self.assertRaises(HTTPError) as caught:
                 urlopen(root + path, timeout=5)

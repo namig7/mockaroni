@@ -1,0 +1,10 @@
+# Looks for a new commit every 5 minutes (see mockaroni-release.service).
+[Unit]
+Description=Look for new commits of Mockaroni
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+
+[Install]
+WantedBy=timers.target

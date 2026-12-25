@@ -1,5 +1,7 @@
 # Mockaroni's own files: deployment state and release hooks (hooks.json holds secrets)
 data/
+# Version and commit of an installed release
+/build.json
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

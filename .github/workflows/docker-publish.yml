@@ -1,0 +1,110 @@
+# Builds the image for amd64 and arm64 when a version tag (v1.3.0) is pushed, and publishes it to
+# Docker Hub and to the repository's Packages. Then it opens a GitHub release for the tag.
+# The variable DOCKERHUB_USERNAME and the secret DOCKERHUB_TOKEN are in the environment
+# Mockaroni-DockerHub (repository Settings > Environments).
+name: Docker image
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: namigg/mockaroni
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: Mockaroni-DockerHub
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the version from the tag
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Not a version tag: $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build for this machine
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          pull: true
+          tags: mockaroni:test
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            COMMIT=${{ github.sha }}
+
+      - name: Start it and try it
+        run: deploy/test-image.sh mockaroni:test "$VERSION" "$GITHUB_SHA"
+
+      - uses: docker/metadata-action@v6
+        id: meta
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build for both platforms and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            COMMIT=${{ github.sha }}
+
+  # The same image in the repository's Packages section. It is copied, not built again.
+  github-packages:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Copy from Docker Hub
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          target=ghcr.io/namig7/mockaroni
+          docker buildx imagetools create -t "$target:$version" -t "$target:${version%.*}" -t "$target:latest" "$IMAGE:$version"
+
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Open a release with the changes since the previous one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Mockaroni $version" --generate-notes \
+            --notes "Image: \`docker pull $IMAGE:$version\`"

@@ -3,7 +3,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock as patch
 from urllib.error import HTTPError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 import json
 import socket
 import sys
@@ -129,6 +129,12 @@ class MockaroniTest(unittest.TestCase):
             sleep.assert_called_once_with(2.5)
         self.assertEqual(d.answer('/missing')[0], 404)
 
+    def test_addresses_name_the_public_host(self):
+        for host, public, shown in (('0.0.0.0', None, '127.0.0.1'), ('0.0.0.0', 'mockaroni', 'mockaroni'), ('10.0.0.5', None, '10.0.0.5')):
+            with self.subTest(host=host, public=public):
+                mock = m.Mockaroni(host, self.base, public)
+                self.assertEqual(mock.state()['applications'][0]['deployments'][0]['url'].rsplit(':', 1)[0], f'http://{shown}')
+
     # Applications
 
     def test_add_and_remove(self):
@@ -224,6 +230,13 @@ class MockaroniTest(unittest.TestCase):
         for path in ('/', '/docs', '/about', '/assets/logo.png', '/favicon.ico', '/api/state', '/version', '/health'):
             with self.subTest(path=path):
                 self.assertEqual(urlopen(root + path, timeout=5).status, 200)
+        for path in ('/', '/docs', '/about'):
+            body = urlopen(root + path, timeout=5).read().decode()
+            self.assertIn(f'href="{m.REPOSITORY_URL}"', body)
+            self.assertIn(f'href="{m.DOCKER_URL}"', body)
+            self.assertNotRegex(body, '__[A-Z]+__')
+        changed = urlopen(Request(root + '/api/set?key=shop-web/prod&mode=degraded', method='POST'), timeout=5)
+        self.assertEqual(json.loads(changed.read())['mode'], 'degraded')
         own = json.loads(urlopen(root + '/version', timeout=5).read())
         self.assertEqual(own['version'], m.VERSION)
         with patch.patch.object(m, 'BUILD', {'version': '1.2.0', 'commit': 'a' * 40}):

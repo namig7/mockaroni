@@ -51,6 +51,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import threading
 import time
 
@@ -240,8 +241,10 @@ class Deployment:
 
 
 class Mockaroni:
-    def __init__(self, host, base_port):
+    def __init__(self, host, base_port, public_host=None):
         self.host, self.base_port = host, base_port
+        # The name in the addresses shown to people. 0.0.0.0 is no address to connect to.
+        self.public_host = public_host or ('127.0.0.1' if host in ('0.0.0.0', '::') else host)
         self.lock = threading.RLock()
         self.catalog = load_catalog(base_port)
         saved = read_json(Paths.state()).get('deployments', {})
@@ -439,7 +442,7 @@ class Mockaroni:
 
     def describe(self, deployment):
         return {'key': deployment.key, 'name': deployment.name, 'environment': deployment.environment,
-                'port': deployment.port, 'url': f'http://{self.host}:{deployment.port}',
+                'port': deployment.port, 'url': f'http://{self.public_host}:{deployment.port}',
                 'version': deployment.version, 'mode': deployment.mode}
 
     def state(self):
@@ -538,13 +541,18 @@ def control_handler(mock):
     return Handler
 
 
-def serve(host, base_port, control_host):
-    mock = Mockaroni(host, base_port)
+def stop(*_args):
+    raise KeyboardInterrupt
+
+
+def serve(host, base_port, control_host, public_host=None):
+    signal.signal(signal.SIGTERM, stop)     # systemd and "docker stop": the same clean end as Ctrl+C
+    mock = Mockaroni(host, base_port, public_host)
     mock.start()
     control = ThreadingHTTPServer((control_host, base_port), control_handler(mock))
     control.daemon_threads = True
     for key, deployment in mock.deployments.items():
-        print(f'  {key:30} http://{host}:{deployment.port}  {deployment.version} ({deployment.mode})', flush=True)
+        print(f'  {key:30} http://{mock.public_host}:{deployment.port}  {deployment.version} ({deployment.mode})', flush=True)
     shown = 'this-server' if control_host in ('0.0.0.0', '::') else control_host
     print(f'Data: {Paths.data}', flush=True)
     print(f'Control page: http://{shown}:{base_port}/   (Ctrl+C stops Mockaroni)', flush=True)
@@ -599,13 +607,15 @@ def main():
     parser.add_argument('--value', default=os.environ.get('MOCKARONI_HOOK_VALUE', ''), help='hook: its value (or $MOCKARONI_HOOK_VALUE)')
     parser.add_argument('--host', default='127.0.0.1', help='address the fake deployments listen on')
     parser.add_argument('--control-host', default='127.0.0.1', help='address of the control page (0.0.0.0 to open it from another computer)')
+    parser.add_argument('--public-host', default=os.environ.get('MOCKARONI_PUBLIC_HOST'),
+                        help='name or address shown in deployment addresses (default $MOCKARONI_PUBLIC_HOST or --host)')
     parser.add_argument('--base-port', type=int, default=9100, help='the control page; deployments use the ports right above it')
     parser.add_argument('--data-dir', help='where Mockaroni keeps its files (default $MOCKARONI_DATA or ./data next to this file)')
     args = parser.parse_args()
     Paths.configure(args.data_dir)
 
     if args.command == 'serve':
-        return serve(args.host, args.base_port, args.control_host)
+        return serve(args.host, args.base_port, args.control_host, args.public_host)
     if args.command == 'status':
         return print_status(args.base_port)
     if not args.target:
@@ -643,7 +653,9 @@ def main():
 
 # build.json, next to this file, is written by whatever installs a release: {"version", "commit"}.
 BUILD = read_json(Path(__file__).resolve().parent / 'build.json')
-VERSION = str(BUILD.get('version') or '1.1.0')
+VERSION = str(BUILD.get('version') or 'dev')      # dev: run from the source, not from a release
+REPOSITORY_URL = 'https://github.com/namig7/mockaroni'
+DOCKER_URL = 'https://hub.docker.com/r/namigg/mockaroni'
 ASSETS_DIR = Path(__file__).resolve().parent / 'assets'
 ASSET_TYPES = {'.png': 'image/png', '.svg': 'image/svg+xml'}
 NAV = (('/', 'Control'), ('/docs', 'Documentation'), ('/about', 'About'))
@@ -656,7 +668,7 @@ def page(path, title, main, script=''):
     return (PAGE_SHELL.replace('__TITLE__', title).replace('__TABS__', tabs).replace('__MAIN__', main)
             .replace('__SCRIPT__', f'<script>\n{script}\n</script>' if script else '')
             .replace('__COMMIT__', f'<span class="commit"> · <span class="num">{commit}</span></span>' if commit else '')
-            .replace('__VERSION__', escape(VERSION)))
+            .replace('__VERSION__', escape(VERSION)).replace('__REPOSITORY__', REPOSITORY_URL).replace('__DOCKER__', DOCKER_URL))
 
 
 def about_page(mock):
@@ -696,13 +708,17 @@ PAGE_SHELL = r'''<!doctype html>
   nav.tabs a { padding: 7px 12px; border-radius: 8px; color: var(--ink-muted); font-weight: 500; text-decoration: none; }
   nav.tabs a:hover { color: var(--ink); background: var(--surface-muted); }
   nav.tabs a[aria-current="page"] { color: var(--brand-ink); background: var(--warning-soft); }
+  .outside { display: flex; gap: 6px; }
+  .outside a { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink-body); }
+  .outside a:hover { color: var(--ink); border-color: var(--line-control); background: var(--surface-muted); }
+  .outside svg { width: 18px; height: 18px; } .outside a:last-child svg { width: 20px; height: 20px; }
   .page-head { margin: 4px 0 4px; }
   .page-head h1 { margin: 0; font-size: 22px; color: var(--ink); }
   .page-head p { margin: 4px 0 0; color: var(--ink-muted); }
   footer.foot-site { margin-top: auto; border-top: 1px solid var(--line); background: var(--surface); }
   .foot-in { max-width: 1180px; margin: 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 16px 28px; font-size: 12.5px; color: var(--ink-muted); }
   .foot-in img { width: 20px; height: 20px; }
-  .foot-in nav { margin-left: auto; display: flex; gap: 16px; }
+  .foot-in nav { margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px 16px; }
   .foot-in a { color: var(--ink-muted); text-decoration: none; } .foot-in a:hover { color: var(--ink); }
   .doc { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 32px; align-items: start; }
   .doc-toc { position: sticky; top: 76px; display: grid; gap: 2px; font-size: 13px; }
@@ -722,10 +738,10 @@ PAGE_SHELL = r'''<!doctype html>
   .about h2 { margin: 18px 0 6px; font-size: 16px; color: var(--ink); }
   .about h2:first-child { margin-top: 0; }
   .about p, .about li { max-width: 70ch; }
-  .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 8px 0 0; }
+  .facts { display: grid; grid-template-columns: auto minmax(0, 1fr); overflow-wrap: anywhere; gap: 4px 16px; margin: 8px 0 0; }
   .facts dt { color: var(--ink-muted); } .facts dd { margin: 0; color: var(--ink); }
-  @media (max-width: 760px) { .doc, .about { grid-template-columns: 1fr; } .doc-toc { position: static; } .topbar-in, .foot-in { padding-left: 16px; padding-right: 16px; } .brand small { display: none; } }
-  @media (max-width: 620px) { .topbar-in { flex-wrap: wrap; } .release .commit { display: none; } nav.tabs { margin-left: 0; width: 100%; } }
+  @media (max-width: 760px) { .doc, .about { grid-template-columns: minmax(0, 1fr); } .doc-body, .about { padding-left: 18px; padding-right: 18px; } .doc-body table { display: block; overflow-x: auto; } .doc-toc { position: static; } .topbar-in, .foot-in { padding-left: 16px; padding-right: 16px; } .brand small { display: none; } }
+  @media (max-width: 620px) { .topbar-in { flex-wrap: wrap; } .release .commit { display: none; } nav.tabs { flex: 1 0 auto; margin-left: -12px; } }
   main, #apps { max-width: 1180px; margin: 0 auto; display: grid; gap: 16px; }
   main { width: 100%; padding: 24px 28px 48px; }
   #apps { width: 100%; }
@@ -789,7 +805,12 @@ PAGE_SHELL = r'''<!doctype html>
   .add-foot p { margin: 0; flex: 1 1 280px; color: var(--ink-muted); font-size: 12.5px; }
   #toast { position: fixed; right: 20px; bottom: 20px; max-width: 440px; padding: 12px 14px; border-radius: 10px; background: var(--ink); color: #fff; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
   #toast.show { opacity: 1; } #toast.error { background: var(--danger); }
-  @media (max-width: 760px) { .foot { grid-template-columns: 1fr; } td.url { display: none; } }
+  @media (max-width: 760px) {
+    main, #apps, .foot { grid-template-columns: minmax(0, 1fr); }
+    .card thead { display: none; } .card tr { display: grid; grid-template-columns: auto 1fr; border-top: 1px solid var(--line); padding: 8px 18px; gap: 4px 10px; }
+    .card tbody tr:first-child { border-top: 0; } .card td { padding: 0; border: 0; } .card td:nth-child(n+3) { grid-column: 1 / -1; }
+    .row-actions { flex-wrap: wrap; }
+  }
 </style>
 </head>
 <body>
@@ -798,6 +819,10 @@ PAGE_SHELL = r'''<!doctype html>
     <a class="brand" href="/"><img src="/assets/icon-64.png" alt=""><span><b>Mockaroni</b><small>Fake services you control</small></span></a>
     <a class="release running" href="/version" title="The version of Mockaroni that is running, as /version reports it"><i></i><span>Version <span class="num">__VERSION__</span>__COMMIT__</span></a>
     <nav class="tabs" aria-label="Pages">__TABS__</nav>
+    <div class="outside">
+      <a href="__REPOSITORY__" target="_blank" rel="noopener noreferrer" aria-label="Source code on GitHub" title="GitHub"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a>
+      <a href="__DOCKER__" target="_blank" rel="noopener noreferrer" aria-label="Image on Docker Hub" title="Docker Hub"><svg viewBox="0 0 24.5 24" fill="currentColor" aria-hidden="true"><path d="M11.9 3.6h2.6V6h-2.6zM5.7 6.7h2.6v2.4H5.7zM8.8 6.7h2.6v2.4H8.8zM11.9 6.7h2.6v2.4h-2.6zM2.6 9.8h2.6v2.4H2.6zM5.7 9.8h2.6v2.4H5.7zM8.8 9.8h2.6v2.4H8.8zM11.9 9.8h2.6v2.4h-2.6zM15 9.8h2.6v2.4H15zM.9 13.1h17c1 0 1.8-.2 2.4-.6-.8-1.2-.7-2.7.2-3.9 1 .6 1.6 1.4 1.8 2.4.6-.1 1.2 0 1.7.3-.5 1.3-1.6 2-3.1 2.1-1.9 4.6-5.6 6.9-11.1 6.9C4.3 20.3 1.2 17.9.9 13.1z"/></svg></a>
+    </div>
   </div>
 </header>
 <main>
@@ -807,7 +832,7 @@ __MAIN__
   <div class="foot-in">
     <img src="/assets/icon-32.png" alt="">
     <span>Mockaroni __VERSION__ · fake services for test machines · no sign-in, keep it off the internet</span>
-    <nav aria-label="Footer"><a href="/">Control</a><a href="/docs">Documentation</a><a href="/about">About</a></nav>
+    <nav aria-label="Footer"><a href="/">Control</a><a href="/docs">Documentation</a><a href="/about">About</a><a href="__REPOSITORY__" target="_blank" rel="noopener noreferrer">GitHub</a><a href="__DOCKER__" target="_blank" rel="noopener noreferrer">Docker Hub</a><a href="__REPOSITORY__/issues" target="_blank" rel="noopener noreferrer">Report an issue</a></nav>
   </div>
 </footer>
 __SCRIPT__
@@ -1026,15 +1051,26 @@ CONTROL_SCRIPT = r'''(function () {
 DOCS_MAIN = r'''  <div class="page-head"><h1>Documentation</h1><p>Everything Mockaroni does, on one page.</p></div>
   <div class="doc">
     <nav class="doc-toc" aria-label="On this page">
-      <a href="#start">Quick start</a><a href="#deployments">Fake deployments</a><a href="#modes">Modes</a>
+      <a href="#start">Quick start</a><a href="#docker">Docker</a><a href="#deployments">Fake deployments</a><a href="#modes">Modes</a>
       <a href="#releases">Releases</a><a href="#hooks">Release hooks</a><a href="#apps">Adding applications</a>
-      <a href="#shell">From the shell</a><a href="#options">Options</a><a href="#data">Data</a><a href="#service">Running as a service</a><a href="#itself">Mockaroni itself</a>
+      <a href="#shell">From the shell</a><a href="#options">Options</a><a href="#data">Data</a><a href="#service">Running as a service</a><a href="#ci">In a CI pipeline</a><a href="#itself">Mockaroni itself</a><a href="#releasing">How it is released</a>
     </nav>
     <article class="doc-body">
       <h2 id="start">Quick start</h2>
       <pre>python3 mockaroni.py serve --control-host 0.0.0.0</pre>
       <p>Open port 9100 of this machine in a browser. Mockaroni starts with six applications in three groups, each with two or three deployments on <code>http://127.0.0.1:9101</code> and up. Add those addresses to the tool you want to test.</p>
       <p class="note"><b>Test machines only.</b> The control page has no sign-in: anyone who can reach it can change the mocks and set their release hooks.</p>
+
+      <h2 id="docker">Docker</h2>
+      <p>The <a href="__DOCKER__">image</a> is built for amd64 and arm64. It runs as an ordinary user and keeps its files in <code>/data</code>:</p>
+      <pre>docker run -d --name mockaroni \
+  -p 127.0.0.1:9100-9130:9100-9130 \
+  -v mockaroni-data:/data \
+  namigg/mockaroni</pre>
+      <p>Then open <code>http://127.0.0.1:9100</code>. The deployments use the ports above it; publish more of them if you add many applications.</p>
+      <p>A tool in another container cannot use <code>127.0.0.1</code>. Put both in one Docker network and use <code>http://mockaroni:9101</code> and up. Set <code>MOCKARONI_PUBLIC_HOST=mockaroni</code>, and these pages show the addresses that way. <code>deploy/docker-compose.yaml</code> in the <a href="__REPOSITORY__">repository</a> does this.</p>
+      <p>The shell commands work inside the container:</p>
+      <pre>docker exec mockaroni python mockaroni.py set shop-web/prod --mode down</pre>
 
       <h2 id="deployments">Fake deployments</h2>
       <p>Every deployment is a small web server on its own port. It answers like a real service, so a tool that checks URLs cannot tell the difference:</p>
@@ -1100,6 +1136,7 @@ python3 mockaroni.py remove search-api</pre>
       <table><thead><tr><th>Option</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
         <tr><td><code>--host</code></td><td><code>127.0.0.1</code></td><td>Address the deployments listen on</td></tr>
         <tr><td><code>--control-host</code></td><td><code>127.0.0.1</code></td><td>Address of these pages; <code>0.0.0.0</code> opens them to other computers</td></tr>
+        <tr><td><code>--public-host</code></td><td>same as <code>--host</code></td><td>Name shown in deployment addresses (or <code>$MOCKARONI_PUBLIC_HOST</code>)</td></tr>
         <tr><td><code>--base-port</code></td><td><code>9100</code></td><td>Port of these pages; deployments use the ports above it</td></tr>
         <tr><td><code>--data-dir</code></td><td><code>./data</code></td><td>Where Mockaroni keeps its files (or <code>$MOCKARONI_DATA</code>)</td></tr>
       </tbody></table>
@@ -1120,9 +1157,29 @@ sudo cp -r mockaroni.py assets /opt/mockaroni/
 sudo cp deploy/mockaroni.service /etc/systemd/system/
 sudo systemctl daemon-reload &amp;&amp; sudo systemctl enable --now mockaroni</pre>
 
+      <h2 id="ci">In a CI pipeline</h2>
+      <p>Mockaroni can stand in for real services while your tool's own tests run. In GitHub Actions, start it as a service container:</p>
+      <pre>services:
+  mockaroni:
+    image: namigg/mockaroni
+    ports: ["9100-9130:9100-9130"]
+steps:
+  - run: |
+      curl -f -X POST "http://127.0.0.1:9100/api/set?key=shop-web/prod&amp;mode=down"
+      ./run-my-tests          # your tool must notice that http://127.0.0.1:9101 is down</pre>
+      <p>The control page uses the same addresses: <code>/api/state</code> (GET) and <code>/api/set</code>, <code>/api/rollout</code>, <code>/api/release</code>, <code>/api/add</code>, <code>/api/remove</code>, <code>/api/hook</code> (POST, with JSON or query parameters).</p>
+
       <h2 id="itself">Mockaroni itself</h2>
       <p>The control port answers for Mockaroni itself, so it can be monitored like any other service: <code>/version</code> returns its own version and, for an installed release, the commit; <code>/health</code> returns <code>{"status": "ok"}</code>. Add <code>http://127.0.0.1:9100</code> to your tool as a deployment.</p>
-      <p>The version and commit come from <code>build.json</code> next to <code>mockaroni.py</code>, written by whatever installs it: <code>{"version": "1.2.0", "commit": "4f9c2d1…"}</code>. The README describes a release job that does this.</p>
+      <p>The version and commit come from <code>build.json</code> next to <code>mockaroni.py</code>, written by whatever installs it: <code>{"version": "1.2.0", "commit": "4f9c2d1…"}</code>. The Docker image has it inside. Without that file the version is <code>dev</code>.</p>
+
+      <h2 id="releasing">How it is released</h2>
+      <ol>
+        <li>Every push runs the tests on two Python versions, builds the image, starts it and checks that it answers.</li>
+        <li>A version tag such as <code>v1.3.0</code> builds the image for both platforms, with that version and the commit inside, and publishes it on Docker Hub and GitHub Packages.</li>
+        <li>The same tag opens a release on GitHub with the list of changes.</li>
+      </ol>
+      <p>The <a href="__REPOSITORY__#readme">README</a> also describes a job that installs new commits on a server.</p>
     </article>
   </div>'''
 
@@ -1135,7 +1192,7 @@ ABOUT_MAIN = r'''  <div class="page-head"><h1>About</h1></div>
       <p>It is made for trying the tools around services, such as uptime monitors, deploy dashboards and release trackers, without real servers and without waiting for something to break. Move a version forward, take a deployment down, cut a release, and watch what your tool does.</p>
       <h2>Small on purpose</h2>
       <ul>
-        <li>One Python file and the standard library: nothing to install, no database.</li>
+        <li>One Python file and the standard library: nothing to install, no database. Or one small container.</li>
         <li>Knows nothing about the tools you test. The only way out is a release hook you set yourself.</li>
         <li>Keeps its state in three JSON files, so a restart changes nothing.</li>
       </ul>
@@ -1144,6 +1201,9 @@ ABOUT_MAIN = r'''  <div class="page-head"><h1>About</h1></div>
         <dt>Version</dt><dd>__VERSION__</dd>
         <dt>Applications</dt><dd>__APPS__</dd>
         <dt>Deployments</dt><dd>__DEPLOYMENTS__</dd>
+        <dt>Source code</dt><dd><a href="__REPOSITORY__" target="_blank" rel="noopener noreferrer">github.com/namig7/mockaroni</a></dd>
+        <dt>Docker image</dt><dd><a href="__DOCKER__" target="_blank" rel="noopener noreferrer">namigg/mockaroni</a></dd>
+        <dt>License</dt><dd><a href="__REPOSITORY__/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT</a></dd>
         <dt>Data folder</dt><dd><code>__DATA__</code></dd>
       </dl>
       <p class="note" style="margin-top:16px"><b>Test machines only.</b> These pages have no sign-in.</p>

@@ -1,0 +1,17 @@
+# Mockaroni in a container:  docker compose -f deploy/docker-compose.yaml up -d
+# Test machines only: the control page has no sign-in. "127.0.0.1:" keeps the ports on this computer.
+services:
+  mockaroni:
+    image: namigg/mockaroni:latest
+    restart: unless-stopped
+    environment:
+      # The name in the addresses that the control page shows. Containers in the same network
+      # reach the deployments as http://mockaroni:9101 and up.
+      MOCKARONI_PUBLIC_HOST: mockaroni
+    ports:
+      - "127.0.0.1:9100-9130:9100-9130"
+    volumes:
+      - mockaroni-data:/data
+
+volumes:
+  mockaroni-data:

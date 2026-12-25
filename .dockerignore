@@ -1,0 +1,5 @@
+# The image needs only mockaroni.py, LICENSE and assets/.
+*
+!mockaroni.py
+!LICENSE
+!assets

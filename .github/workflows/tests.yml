@@ -2,6 +2,7 @@ name: Tests
 
 on:
   push:
+    branches: ["**"]      # not on tags: their commit was tested when it was pushed
   pull_request:
 
 permissions:
@@ -23,3 +24,12 @@ jobs:
         run: python -m py_compile mockaroni.py
       - name: Tests (standard library only, nothing to install)
         run: python -m unittest discover -b -s tests -v
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the image
+        run: docker build --pull --build-arg VERSION=0.0.0 --build-arg COMMIT="$GITHUB_SHA" -t mockaroni:test .
+      - name: Start it and try it
+        run: deploy/test-image.sh mockaroni:test 0.0.0 "$GITHUB_SHA"

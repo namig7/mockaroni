@@ -18,7 +18,7 @@ Only the Python standard library is needed. Mockaroni knows nothing about the to
 
 Releases are Mockaroni's own: each application keeps its release list, and "release" adds the next
 patch version. An application can have a release hook: on every release Mockaroni POSTs
-{"version", "notes", "releasenotes", "application"} as JSON to that URL, with one header of your choice
+{"version", "notes", "releasenotes", "application", "commit"} as JSON to that URL, with one header of your choice
 (for an API key). If the answer is JSON with "new_version" or "version", that number is used, so a
 tool that hands out version numbers stays in charge of them. A failing hook cancels the release.
 
@@ -33,6 +33,7 @@ Modes a deployment can be in:
     flaky       every third /health fails once (a confirmed re-check keeps it up)
     degraded    /health answers 503 {"status": "degraded"}
     no-health   no /health endpoint (404); /version is plain text
+    wrong-commit healthy, but /version names another commit than the release
     timeout     never answers in time (12 s)
     down        nothing listens on the port: connection refused
 """
@@ -43,14 +44,16 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 import argparse
+import hashlib
 import itertools
 import json
 import os
 import re
+import secrets
 import threading
 import time
 
-MODES = ('ok', 'slow', 'flaky', 'degraded', 'no-health', 'timeout', 'down')
+MODES = ('ok', 'slow', 'flaky', 'degraded', 'no-health', 'wrong-commit', 'timeout', 'down')
 ENVIRONMENTS = ('development', 'testing', 'staging', 'production')
 ENV_SHORT = {'development': 'dev', 'testing': 'qa', 'staging': 'staging', 'production': 'prod'}
 KINDS = ('frontend', 'backend', 'worker', 'library', 'mobile')
@@ -161,10 +164,11 @@ def load_catalog(base_port):
 # --- The fake services -------------------------------------------------------------------------
 
 class Deployment:
-    def __init__(self, key, port, environment, version, mode):
+    def __init__(self, key, port, environment, version, mode, commit=None):
         self.key, self.port, self.environment = key, port, environment
         self.app, self.name = key.split('/', 1)
         self.version, self.mode = version, mode
+        self.commit = commit        # the commit its release was made from, when that is known
         self.counter = itertools.count(1)
         self.server = None
 
@@ -177,7 +181,11 @@ class Deployment:
         if path == '/version':
             if self.mode == 'no-health':
                 return 200, 'text/plain', self.version
-            return 200, 'application/json', json.dumps({'version': self.version, 'environment': self.environment})
+            answer = {'version': self.version, 'environment': self.environment}
+            commit = hashlib.sha1(self.key.encode()).hexdigest() if self.mode == 'wrong-commit' else self.commit
+            if commit:
+                answer['commit'] = commit
+            return 200, 'application/json', json.dumps(answer)
         if path == '/health':
             if self.mode == 'no-health':
                 return 404, 'text/plain', 'Not Found'
@@ -253,7 +261,13 @@ class Mockaroni:
             key = f'{entry["name"]}/{dep["name"]}'
             last = (saved or {}).get(key, {})
             mode = last.get('mode') if last.get('mode') in MODES else dep['mode']
-            self.deployments[key] = Deployment(key, dep['port'], dep['environment'], last.get('version') or dep['version'], mode)
+            version = last.get('version') or dep['version']
+            self.deployments[key] = Deployment(key, dep['port'], dep['environment'], version, mode, self.commit_of(entry, version))
+
+    @staticmethod
+    def commit_of(entry, version):
+        """The commit a release was made from; None for the starting releases and versions typed by hand."""
+        return next((release.get('commit') for release in reversed(entry['releases']) if release['version'] == version), None)
 
     def start(self):
         for deployment in self.deployments.values():
@@ -276,6 +290,7 @@ class Mockaroni:
         with self.lock:
             if version:
                 deployment.version = str(version).strip()[:40]
+                deployment.commit = self.commit_of(self.entry(deployment.app), deployment.version)
             if mode:
                 deployment.mode = mode
                 deployment.apply(self.host)
@@ -299,16 +314,17 @@ class Mockaroni:
         latest = entry['releases'][-1]['version'] if entry['releases'] else '0.0.0'
         version = bump(latest)
         notes = notes or f'Release of {app_name} from Mockaroni.'
+        commit = secrets.token_hex(20)      # what a CI system would send: the commit it built
         hook = read_json(Paths.hooks()).get(app_name)
         via = 'Mockaroni'
         if hook and hook.get('url'):
-            answer = self.call_hook(hook, {'version': version, 'notes': notes, 'releasenotes': notes, 'application': app_name})
+            answer = self.call_hook(hook, {'version': version, 'notes': notes, 'releasenotes': notes, 'application': app_name, 'commit': commit})
             offered = str(answer.get('new_version') or answer.get('version') or '').strip() if isinstance(answer, dict) else ''
             if offered:
                 version = offered[:40]
             via = urlparse(hook['url']).netloc or 'hook'
         with self.lock:
-            entry['releases'].append({'version': version, 'at': now_iso(), 'via': via})
+            entry['releases'].append({'version': version, 'at': now_iso(), 'via': via, 'commit': commit})
             self.save_catalog()
         print(f'{app_name}: released {version} ({via})', flush=True)
         return {'name': app_name, 'version': version, 'via': via}
@@ -1009,7 +1025,7 @@ DOCS_MAIN = r'''  <div class="page-head"><h1>Documentation</h1><p>Everything Moc
       <h2 id="deployments">Fake deployments</h2>
       <p>Every deployment is a small web server on its own port. It answers like a real service, so a tool that checks URLs cannot tell the difference:</p>
       <table><thead><tr><th>Path</th><th>Answer</th></tr></thead><tbody>
-        <tr><td><code>/version</code></td><td><code>{"version": "2.4.1", "environment": "production"}</code></td></tr>
+        <tr><td><code>/version</code></td><td><code>{"version": "2.4.1", "environment": "production", "commit": "4f9c2d1…"}</code></td></tr>
         <tr><td><code>/health</code></td><td><code>{"status": "ok"}</code>, or a failure, depending on the mode</td></tr>
         <tr><td><code>/</code></td><td>A small HTML page</td></tr>
       </tbody></table>
@@ -1022,6 +1038,7 @@ DOCS_MAIN = r'''  <div class="page-head"><h1>Documentation</h1><p>Everything Moc
         <tr><td><code>flaky</code></td><td>Every third <code>/health</code> fails once; a re-check passes</td></tr>
         <tr><td><code>degraded</code></td><td><code>/health</code> answers 503 <code>{"status": "degraded"}</code></td></tr>
         <tr><td><code>no-health</code></td><td>No <code>/health</code> (404); <code>/version</code> is plain text</td></tr>
+        <tr><td><code>wrong-commit</code></td><td>Healthy, but <code>/version</code> names another commit than the release</td></tr>
         <tr><td><code>timeout</code></td><td>Never answers in time (12 s)</td></tr>
         <tr><td><code>down</code></td><td>Nothing listens on the port: connection refused</td></tr>
       </tbody></table>
@@ -1031,6 +1048,7 @@ DOCS_MAIN = r'''  <div class="page-head"><h1>Documentation</h1><p>Everything Moc
       <ul>
         <li><b>Release next patch</b> adds the next patch version, for example 2.4.1 → 2.4.2.</li>
         <li><b>Deploy 2.4.2</b> on a row puts the latest release on that deployment; <b>Deploy … everywhere</b> on all of them.</li>
+        <li>Each release gets a made-up commit SHA. It goes to the release hook, and deployments of that release return it in <code>/version</code>.</li>
         <li>The chip in the card head shows how many deployments run the latest release: green for all, amber for some, red for none.</li>
       </ul>
       <p>You can also type any version into a row and press <b>Apply</b>, for example an older one to try a rollback.</p>
@@ -1041,7 +1059,7 @@ DOCS_MAIN = r'''  <div class="page-head"><h1>Documentation</h1><p>Everything Moc
 &lt;header name&gt;: &lt;header value&gt;
 Content-Type: application/json
 
-{"version": "2.4.2", "notes": "…", "releasenotes": "…", "application": "shop-web"}</pre>
+{"version": "2.4.2", "notes": "…", "releasenotes": "…", "application": "shop-web", "commit": "4f9c2d1…"}</pre>
       <ul>
         <li>If the answer is JSON with <code>new_version</code> or <code>version</code>, Mockaroni uses that number. A tool that hands out version numbers stays in charge of them.</li>
         <li>If the hook cannot be reached or answers with an error, nothing is released, so both sides stay in step.</li>

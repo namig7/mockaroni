@@ -26,7 +26,7 @@ Each deployment listens on its own port and answers:
 
 | Path | Answer |
 | --- | --- |
-| `/version` | `{"version": "2.4.1", "environment": "production"}` |
+| `/version` | `{"version": "2.4.1", "environment": "production", "commit": "4f9c2d1…"}` |
 | `/health` | `{"status": "ok"}`, or a failure, depending on the mode |
 | `/` | A small HTML page |
 
@@ -41,12 +41,15 @@ Changes take effect immediately: the next request sees them.
 | `flaky` | Every third `/health` fails once; a re-check passes |
 | `degraded` | `/health` answers 503 `{"status": "degraded"}` |
 | `no-health` | No `/health` (404); `/version` is plain text |
+| `wrong-commit` | Healthy, but `/version` names another commit than the release |
 | `timeout` | Never answers in time (12 s) |
 | `down` | Nothing listens on the port: connection refused |
 
 ### Releases
 
 Every application keeps its own list of releases. **Release next patch** adds the next patch version, for example 2.4.1 → 2.4.2. **Deploy** puts the latest release on one deployment, and **Deploy … everywhere** puts it on all of them. The chip in the card head shows how many deployments run the latest release.
+
+Each release gets a made-up commit SHA. It goes to the release hook, and deployments of that release return it in `/version`. The starting releases have none.
 
 ### Release hook
 
@@ -55,7 +58,7 @@ A release hook connects a Mockaroni application to the tool you are testing. It 
 On every release, Mockaroni sends a `POST` to the hook URL with this JSON:
 
 ```json
-{"version": "2.4.2", "notes": "…", "releasenotes": "…", "application": "shop-web"}
+{"version": "2.4.2", "notes": "…", "releasenotes": "…", "application": "shop-web", "commit": "4f9c2d1…"}
 ```
 
 It also sends one header of your choice, for example `X-API-Key`.

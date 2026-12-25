@@ -175,7 +175,23 @@ class MockaroniTest(unittest.TestCase):
         self.assertEqual(result['version'], '2.5.0')
         got = hook.received[0]
         self.assertEqual(got['key'], 'secret')   # header names are case-insensitive
-        self.assertEqual(got['body'], {'version': '2.4.2', 'notes': 'notes here', 'releasenotes': 'notes here', 'application': 'shop-web'})
+        self.assertEqual(got['body'], {'version': '2.4.2', 'notes': 'notes here', 'releasenotes': 'notes here', 'application': 'shop-web',
+                                       'commit': self.mock.entry('shop-web')['releases'][-1]['commit']})
+
+    def test_deployments_report_the_commit_of_their_release(self):
+        prod = self.mock.deployments['shop-web/prod']
+        self.assertNotIn('commit', json.loads(prod.answer('/version')[2]))      # a starting release
+        version = self.mock.release('shop-web')['version']
+        commit = self.mock.entry('shop-web')['releases'][-1]['commit']
+        self.assertRegex(commit, '^[0-9a-f]{40}$')
+        self.mock.set('shop-web/prod', version=version)
+        self.assertEqual(json.loads(prod.answer('/version')[2])['commit'], commit)
+        prod.mode = 'wrong-commit'
+        self.assertNotEqual(json.loads(prod.answer('/version')[2])['commit'], commit)
+        self.assertEqual(prod.answer('/health')[0], 200)
+        prod.mode = 'ok'
+        again = m.Mockaroni('127.0.0.1', self.base)
+        self.assertEqual(again.deployments['shop-web/prod'].commit, commit)
 
     def test_failing_hook_releases_nothing(self):
         hook = HookServer(reply={'error': 'Invalid API key.'}, status=401)
